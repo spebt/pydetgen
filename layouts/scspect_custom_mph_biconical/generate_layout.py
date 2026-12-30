@@ -1,6 +1,7 @@
 import torch
 import os
 import matplotlib.pyplot as plt
+import numpy as np
 
 from helper import (
     generate_sc_spect_detectors,
@@ -27,6 +28,31 @@ def plot_fov_square(ax, side_length_mm: float, center=(0.0, 0.0), **kwargs):
         **kwargs,
     )
     ax.add_patch(square)
+
+
+def plot_radius_line(ax, radius_mm, angle_deg, label):
+    """Draw a left-hemisphere radius line with a readable length label."""
+    angle_rad = np.deg2rad(angle_deg)
+    endpoint = np.array([np.cos(angle_rad), np.sin(angle_rad)]) * radius_mm
+    ax.plot([0.0, endpoint[0]], [0.0, endpoint[1]], color="black", linewidth=1.4)
+
+    midpoint = endpoint * 0.58
+    normal = np.array([-np.sin(angle_rad), np.cos(angle_rad)])
+    # Keep enlarged manuscript labels clear of the radius line so the opaque
+    # label background does not partially cover the line and make it look soft.
+    text_position = midpoint + normal * 20.0
+    text_rotation = (angle_deg + 90.0) % 180.0 - 90.0
+    ax.text(
+        text_position[0],
+        text_position[1],
+        label,
+        ha="center",
+        va="center",
+        fontsize=26,
+        rotation=text_rotation,
+        rotation_mode="anchor",
+        bbox=dict(facecolor="white", edgecolor="none", pad=0.12),
+    )
 
 
 def save_layout_plot(base_layout, cfg, output_path, plot_limit, closeup=False):
@@ -59,16 +85,146 @@ def save_layout_plot(base_layout, cfg, output_path, plot_limit, closeup=False):
         label="FOV (10 mm x 10 mm)",
     )
 
+    if not closeup:
+        ring_angles_deg = [220.0, 200.0, 160.0, 140.0]
+        for radius_mm, angle_deg in zip(cfg["det_rings_r_in"], ring_angles_deg):
+            plot_radius_line(ax, radius_mm, angle_deg, f"{radius_mm:.0f} mm")
+
     ax.set_aspect("equal", adjustable="box")
-    ax.set_xlabel("X (mm)", fontsize=18)
-    ax.set_ylabel("Y (mm)", fontsize=18)
-    ax.grid(True, alpha=0.12)
-    ax.legend(fontsize=14, loc="upper right")
     ax.set_xlim([-plot_limit, plot_limit])
     ax.set_ylim([-plot_limit, plot_limit])
-    ax.tick_params(axis="both", which="major", labelsize=14)
-    fig.tight_layout()
-    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    if closeup:
+        ax.set_xlabel("X (mm)", fontsize=18)
+        ax.set_ylabel("Y (mm)", fontsize=18)
+        ax.grid(True, alpha=0.12)
+        ax.legend(fontsize=14, loc="upper right")
+        ax.tick_params(axis="both", which="major", labelsize=14)
+        fig.tight_layout()
+    else:
+        ax.set_axis_off()
+        fig.subplots_adjust(left=0, right=1, bottom=0, top=1)
+    fig.savefig(output_path, dpi=600, bbox_inches="tight")
+    plt.close(fig)
+
+
+def save_detector_closeup(base_layout, cfg, output_path, n_detectors=4):
+    """Save adjacent SC-SPECT detectors with transverse dimensions."""
+    detectors = base_layout["detector units"]
+    crystals_per_cassette = (
+        cfg["det_rings_n_crystals"][0] // cfg["n_cassette_positions"]
+    )
+
+    # Use the innermost-ring cassette centered at 90 degrees so the adjacent
+    # crystals read horizontally in the manuscript inset.
+    cassette_index = cfg["n_cassette_positions"] // 4
+    cassette_start = cassette_index * crystals_per_cassette
+    cassette = detectors[
+        cassette_start : cassette_start + crystals_per_cassette
+    ]
+    centers = cassette.mean(dim=1)
+    selected_indices = torch.argsort(torch.abs(centers[:, 0]))[:n_detectors]
+    selected = cassette[selected_indices]
+    selected = selected[torch.argsort(selected.mean(dim=1)[:, 0])]
+
+    selected_np = selected.detach().cpu().numpy()
+    x_min, y_min = selected_np.min(axis=(0, 1))
+    x_max, y_max = selected_np.max(axis=(0, 1))
+    dimension_offset = 0.75
+    padding_x = 1.65
+    padding_bottom = 1.95
+    padding_top = 1.75
+
+    fig, ax = plt.subplots(figsize=(8, 6.2))
+    plot_polygons_from_vertices_2d_mpl(
+        selected,
+        ax,
+        facecolor="lightblue",
+        edgecolor="blue",
+        linewidth=0.8,
+    )
+
+    # Tangential crystal width.
+    first = selected_np[0]
+    crystal_x_min = first[:, 0].min()
+    crystal_x_max = first[:, 0].max()
+    width_y = y_max + dimension_offset
+    ax.annotate(
+        "",
+        xy=(crystal_x_min, width_y),
+        xytext=(crystal_x_max, width_y),
+        arrowprops=dict(arrowstyle="<->", color="black", linewidth=1.15),
+    )
+    ax.plot(
+        [crystal_x_min, crystal_x_min],
+        [y_max, width_y - 0.08],
+        color="black",
+        linewidth=0.8,
+    )
+    ax.plot(
+        [crystal_x_max, crystal_x_max],
+        [y_max, width_y - 0.08],
+        color="black",
+        linewidth=0.8,
+    )
+    ax.text(
+        (crystal_x_min + crystal_x_max) / 2.0,
+        width_y + 0.18,
+        "0.84 mm",
+        ha="center",
+        va="bottom",
+        fontsize=24,
+        fontname="Times New Roman",
+    )
+
+    # Tangential air gap between the first two neighboring crystals.
+    second = selected_np[1]
+    gap_start = first[:, 0].max()
+    gap_end = second[:, 0].min()
+    gap_y = y_min - dimension_offset
+    ax.annotate(
+        "",
+        xy=(gap_start, gap_y),
+        xytext=(gap_end, gap_y),
+        arrowprops=dict(arrowstyle="<->", color="black", linewidth=1.0),
+    )
+    ax.plot([gap_start, gap_start], [y_min, gap_y + 0.08], color="black", linewidth=0.8)
+    ax.plot([gap_end, gap_end], [y_min, gap_y + 0.08], color="black", linewidth=0.8)
+    ax.text(
+        (gap_start + gap_end) / 2.0,
+        gap_y - 0.2,
+        "0.84 mm air gap",
+        ha="center",
+        va="top",
+        fontsize=24,
+        fontname="Times New Roman",
+    )
+
+    # Radial detector thickness.
+    height_x = x_max + dimension_offset
+    ax.annotate(
+        "",
+        xy=(height_x, y_min),
+        xytext=(height_x, y_max),
+        arrowprops=dict(arrowstyle="<->", color="black", linewidth=1.15),
+    )
+    ax.plot([x_max, height_x - 0.08], [y_min, y_min], color="black", linewidth=0.8)
+    ax.plot([x_max, height_x - 0.08], [y_max, y_max], color="black", linewidth=0.8)
+    ax.text(
+        height_x + 0.2,
+        (y_min + y_max) / 2.0,
+        "6 mm",
+        ha="left",
+        va="center",
+        fontsize=24,
+        fontname="Times New Roman",
+    )
+
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlim(x_min - 0.55, x_max + padding_x)
+    ax.set_ylim(y_min - padding_bottom, y_max + padding_top)
+    ax.set_axis_off()
+    fig.subplots_adjust(left=0, right=1, bottom=0, top=1)
+    fig.savefig(output_path, dpi=600, bbox_inches="tight")
     plt.close(fig)
 
 if __name__ == "__main__":
@@ -138,7 +294,7 @@ if __name__ == "__main__":
     }
 
     # --- 4. Save the Layout ---
-    output_dir = "/vscratch/grp-rutaoyao/sid/data/scanner_layouts/"
+    output_dir = "../../../data/scanner_layouts/"
     os.makedirs(output_dir, exist_ok=True)
     out_file_name = os.path.join(output_dir, f"hybrid_sc_spect_mph_biconical_base_{cfg['n_pinholes']}_{cfg['collimator_thickness_mm']}_{cfg['pinhole_diameter_mm']}.tensor")
     
@@ -147,12 +303,15 @@ if __name__ == "__main__":
     print("Layout saved successfully.")
 
     # --- 5. VISUALIZATION ---
-    manuscript_dir = "../../../documents/SPIE/Manuscript"
+    manuscript_dir = "../../../papers/xbme/archive"
     full_plot_filename = os.path.join(
         manuscript_dir, "SC_SPECT_full_configuration.png"
     )
     closeup_plot_filename = os.path.join(
         manuscript_dir, "SC_SPECT_collimator_ring_closeup.png"
+    )
+    detector_closeup_filename = os.path.join(
+        manuscript_dir, "SC_SPECT_detector_closeup_dimensioned.png"
     )
 
     print("\nGenerating full scanner configuration plot...")
@@ -168,3 +327,12 @@ if __name__ == "__main__":
         closeup=True,
     )
     print(f"Plot saved to {closeup_plot_filename}")
+
+    print("Generating detector close-up plot...")
+    save_detector_closeup(
+        base_layout,
+        cfg,
+        detector_closeup_filename,
+        n_detectors=4,
+    )
+    print(f"Plot saved to {detector_closeup_filename}")
